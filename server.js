@@ -56,16 +56,34 @@ async function downloadViaInnertube(videoId, file) {
   try { fmt = info.chooseFormat({ quality: 'best', type: 'audio', format: 'mp4' }); }
   catch { fmt = info.chooseFormat({ quality: 'best', type: 'audio', format: 'webm' }); }
   const url = await fmt.decipher(yt.session.player);
-  const total = fmt.filesize ?? fmt.contentLength;
-  if (total) sizeCache.set(videoId, total); // available long before download finishes → stream starts early
+  let total = fmt.filesize ?? fmt.contentLength;
+  // SABR 收緊後 innertube 常常不再給 filesize → 用 bytes=0-1 探測真實總長；拿不到就降級 yt-dlp
+  if (!total) {
+    try {
+      const probe = await fetch(url, { headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(10000) });
+      const cr = probe.headers.get('content-range');
+      const t = cr && cr.split('/')[1];
+      if (t && t !== '*') total = Number(t);
+      try { await probe.body?.cancel(); } catch {}
+    } catch {}
+  }
+  if (!total) throw new Error('filesize unknown (SABR) → fallback');
+  sizeCache.set(videoId, total); // available long before download finishes → stream starts early
   const CHUNK = 1024 * 1024; // 1MB — larger chunks get 403'd by googlevideo
   const ws = createWriteStream(file);
   try {
     for (let pos = 0; pos < total; pos += CHUNK) {
       const end = Math.min(pos + CHUNK - 1, total - 1);
-      // 15s timeout per chunk — googlevideo 偶發掛住時快降級到 yt-dlp，不要無聲吊死
-      const r = await fetch(url, { headers: { Range: `bytes=${pos}-${end}` }, signal: AbortSignal.timeout(15000) });
-      if (!r.ok) throw new Error(`chunk ${pos}: upstream ${r.status}`);
+      // 每塊 15s timeout + 重試 3 次 — 單塊瞬斷重試而不是整段死亡（避免串流播到一半無聲）
+      let r = null, lastErr = null;
+      for (let a = 0; a < 3 && !r; a++) {
+        try {
+          r = await fetch(url, { headers: { Range: `bytes=${pos}-${end}` }, signal: AbortSignal.timeout(15000) });
+          if (!r.ok) { lastErr = new Error(`chunk ${pos}: upstream ${r.status}`); try { await r.body?.cancel(); } catch {} r = null; }
+        } catch (e) { lastErr = e; }
+        if (!r) await new Promise(s => setTimeout(s, 600 * (a + 1)));
+      }
+      if (!r) throw (lastErr || new Error(`chunk ${pos} failed`));
       await new Promise((ok, bad) => {
         r.body.on('error', bad);
         r.body.pipe(ws, { end: false });
@@ -113,8 +131,11 @@ function getAudioPath(videoId) {
   // fast path: innertube chunk download (single extraction, bytes flow in ~1s)
   // fallback: yt-dlp (intermittent 403/416 → retry twice)
   const p = (async () => {
-    try { return await downloadViaInnertube(videoId, file); }
-    catch (e) { console.error('[dl-innertube]', videoId, e.message); }
+    try {
+      const f = await downloadViaInnertube(videoId, file);
+      if (existsSync(f) && statSync(f).size > 0) return f;
+      throw new Error('innertube produced empty file');
+    } catch (e) { console.error('[dl-innertube]', videoId, e.message); }
     for (let i = 0; i < 3; i++) {
       try { return await onceYtdlp(); } catch (e) { if (i === 2) throw e; await new Promise(r => setTimeout(r, 800)); }
     }
@@ -247,6 +268,7 @@ async function fetchLyrics(title, artist, durSec, index = 0) {
   const variants = cands.length > 1 ? cands.map((c, i) => {
     let label = normTxt(c.trackName).replace(coreNorm, '').trim();
     label = label.replace(/^[（(]\s*|[）)]\s*$/g, '');
+    if (!label) label = i === 0 ? '原版' : `原版 ${i + 1}`;
     return { index: i, label: label || '原版' };
   }) : [];
   const data = {
@@ -575,6 +597,7 @@ const server = http.createServer(async (req, res) => {
         const variants = cands.map((c, i) => {
           let label = normTxt(c.trackName).replace(coreNorm, '').trim();
           label = label.replace(/^[（(]\s*|[）)]\s*$/g, '');
+          if (!label) label = i === 0 ? '原版' : `原版 ${i + 1}`;
           return { index: i, label: label || '原版', trackName: c.trackName, duration: c.duration, synced: !!c.syncedLyrics };
         });
         return json(res, 200, { variants });
