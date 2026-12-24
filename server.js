@@ -230,28 +230,43 @@ function normItem(it) {
   return { videoId: id, title: String(title), author: String(author), duration: String(duration), thumb };
 }
 
+const searchCache = new Map(); // query -> {at, items} — 6h TTL: 減輕 YouTube 負擔，多裝置同時開頁不再重打
+const SEARCH_TTL = 6 * 60 * 60 * 1000;
+
 async function searchTracks(q) {
-  const out = [];
-  const seen = new Set();
-  const pushList = list => {
-    const arr = Array.isArray(list) ? list : (list?.items ?? list?.contents ?? []);
-    for (const it of arr) {
-      const t = normItem(it?.item ?? it);
-      if (t && !seen.has(t.videoId)) { seen.add(t.videoId); out.push(t); }
-    }
-  };
-  try {
+  const hit = searchCache.get(q);
+  if (hit && Date.now() - hit.at < SEARCH_TTL) return hit.items;
+  const attempt = async () => {
+    const out = [];
+    const seen = new Set();
+    const pushList = list => {
+      const arr = Array.isArray(list) ? list : (list?.items ?? list?.contents ?? []);
+      for (const it of arr) {
+        const t = normItem(it?.item ?? it);
+        if (t && !seen.has(t.videoId)) { seen.add(t.videoId); out.push(t); }
+      }
+    };
     const ms = await yt.music.search(q);
     for (const sec of (ms?.contents ?? [])) pushList(sec?.contents);
     pushList(ms?.top); pushList(ms?.songs); pushList(ms?.videos);
-  } catch (e) {
-    console.error('[yt-music-clone] music.search failed:', e.message);
+    if (out.length < 5) {
+      const vs = await yt.search(q, { type: 'video' });
+      pushList(vs?.videos?.contents ?? vs?.videos);
+    }
+    return out.slice(0, 30);
+  };
+  // 403 = YouTube 暫時限流：退避重試，失敗時回吐舊快取（寧舊勿空白）
+  let items = null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      items = await attempt();
+      if (items.length) break;
+    } catch (e) { console.error('[search]', q, e.message); }
+    await new Promise(r => setTimeout(r, 1200 * (i + 1)));
   }
-  if (out.length < 5) {
-    const vs = await yt.search(q, { type: 'video' });
-    pushList(vs?.videos?.contents ?? vs?.videos);
-  }
-  return out.slice(0, 30);
+  if (items && items.length) { searchCache.set(q, { at: Date.now(), items }); return items; }
+  if (hit) return hit.items; // stale fallback
+  return items || [];
 }
 
 // --- home feed + play stats (U4) ---
@@ -319,13 +334,17 @@ const HOT_SECTIONS = [
   ['📈 發燒影片', ['發燒影片 音樂', 'trending music videos']],
 ];
 
-async function buildHome(fresh, mode) {
-  const hot = mode === 'hot';
-  const cache = hot ? hotCache : homeCache;
-  if (!fresh && cache.data && Date.now() - cache.at < HOME_TTL) return cache.data;
+let homeRebuilding = null; // shared rebuild promise — multiple devices never stampede
+
+async function fetchSection(title, queries, push) {
+  try { push(title, await searchTracks(queries[Math.floor(Math.random() * queries.length)])); } catch {}
+}
+
+async function doBuildHome(hot) {
   const sections = [];
   const seen = new Set();
   const push = (title, items) => {
+    if (sections.length >= 10) return;
     const tracks = (items || []).filter(t => {
       if (!t.videoId || seen.has(t.videoId)) return false;
       seen.add(t.videoId); return true;
@@ -333,52 +352,67 @@ async function buildHome(fresh, mode) {
     shuffleArr(tracks);
     if (tracks.length) sections.push({ title, items: tracks.slice(0, 20) });
   };
+  const jobs = [];
   // 熱門模式：純排行榜，不摻個人化
   if (hot) {
-    for (const [title, queries] of HOT_SECTIONS) {
-      const q = queries[Math.floor(Math.random() * queries.length)];
-      try { push(title, await searchTracks(q)); } catch {}
+    for (const [title, queries] of HOT_SECTIONS) jobs.push(() => fetchSection(title, queries, push));
+  } else {
+    // local most-played first (personal “常聽歌曲”)
+    const p = loadPlays();
+    const top = Object.entries(p.tracks)
+      .sort((a, b) => b[1].count - a[1].count).slice(0, 20)
+      .map(([, v]) => v);
+    if (top.length) push('🕐 常聽的歌曲', top);
+    // YT Music home feed guarded with a timeout
+    jobs.push(async () => {
+      try {
+        const hf = await Promise.race([
+          yt.music.getHomeFeed(),
+          new Promise((_, bad) => setTimeout(() => bad(new Error('feed timeout')), 4000)),
+        ]);
+        const feedSecs = (hf.sections ?? []).slice();
+        shuffleArr(feedSecs);
+        for (const sec of feedSecs) {
+          const title = sec.title?.text ?? sec.title ?? '推薦';
+          push('✨ ' + String(title), (sec.contents ?? []).map(normItem).filter(Boolean));
+        }
+      } catch (e) { console.error('[home] feed failed:', e.message); }
+    });
+    // seasonal rows (real date)
+    for (const [title, queries] of seasonalPicks()) jobs.push(() => fetchSection(title, queries, push));
+    // draw 4–5 random themes from the pool → fresh mix every build
+    const pool = THEME_POOL.slice();
+    shuffleArr(pool);
+    for (const [title, queries] of pool.slice(0, 5)) jobs.push(() => fetchSection(title, queries, push));
+  }
+  // PARALLEL with low concurrency (YouTube 403-throttles bursts tonight; gentle is faster)
+  let idx = 0;
+  const WORKERS = 2;
+  const worker = async () => {
+    while (idx < jobs.length) {
+      const j = jobs[idx++];
+      await j();
     }
-    if (sections.length) { hotCache = { at: Date.now(), data: sections }; }
-    return sections;
+  };
+  await Promise.all(Array.from({ length: Math.min(WORKERS, jobs.length) }, worker));
+  if (sections.length) {
+    if (hot) hotCache = { at: Date.now(), data: sections };
+    else homeCache = { at: Date.now(), data: sections };
   }
-  // local most-played first (personal “常聽歌曲”)
-  const p = loadPlays();
-  const top = Object.entries(p.tracks)
-    .sort((a, b) => b[1].count - a[1].count).slice(0, 20)
-    .map(([, v]) => v);
-  if (top.length) push('🕐 常聽的歌曲', top);
-  // YT Music home feed guarded with a timeout
-  try {
-    const hf = await Promise.race([
-      yt.music.getHomeFeed(),
-      new Promise((_, bad) => setTimeout(() => bad(new Error('feed timeout')), 4000)),
-    ]);
-    const feedSecs = (hf.sections ?? []).slice();
-    shuffleArr(feedSecs);
-    for (const sec of feedSecs) {
-      const title = sec.title?.text ?? sec.title ?? '推薦';
-      push('✨ ' + String(title), (sec.contents ?? []).map(normItem).filter(Boolean));
-    }
-  } catch (e) { console.error('[home] feed failed:', e.message); }
-  // seasonal rows (real date)
-  const seasonal = seasonalPicks();
-  for (const [title, queries] of seasonal) {
-    if (sections.length >= 9) break;
-    const q = queries[Math.floor(Math.random() * queries.length)];
-    try { push(title, await searchTracks(q)); } catch {}
-  }
-  // draw 4–5 random themes from the pool → fresh mix every build
-  const pool = THEME_POOL.slice();
-  shuffleArr(pool);
-  const picks = pool.slice(0, 4 + Math.floor(Math.random() * 2));
-  for (const [title, queries] of picks) {
-    if (sections.length >= 9) break;
-    const q = queries[Math.floor(Math.random() * queries.length)];
-    try { push(title, await searchTracks(q)); } catch {}
-  }
-  if (sections.length) { homeCache = { at: Date.now(), data: sections }; }
   return sections;
+}
+
+async function buildHome(fresh, mode) {
+  const hot = mode === 'hot';
+  const valid = (hot ? hotCache : homeCache).data && Date.now() - (hot ? hotCache : homeCache).at < HOME_TTL;
+  if (!valid || fresh) {
+    // single shared rebuild — concurrent requests (multi-device) reuse it
+    if (!homeRebuilding) homeRebuilding = doBuildHome(hot).finally(() => { homeRebuilding = null; });
+    if (!valid) await homeRebuilding.catch(() => {});        // no data yet → must wait
+    else homeRebuilding.catch(() => {});                     // stale-while-revalidate: answer now, refresh in background
+  }
+  // NOTE: caches are reassigned inside doBuildHome — read the CURRENT one
+  return (hot ? hotCache : homeCache).data;
 }
 
 const server = http.createServer(async (req, res) => {

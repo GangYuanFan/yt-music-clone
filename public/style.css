@@ -30,7 +30,7 @@ body {
 .nav-item { color: var(--text-dim); padding: 10px 16px; border-radius: 8px; cursor: pointer; text-decoration: none; }
 .nav-item.active { background: var(--surface); color: var(--text); font-weight: 600; }
 .nav-item:hover { background: var(--surface2); }
-main { grid-area: main; padding: 20px 28px; overflow-y: auto; }
+main { grid-area: main; padding: 20px 28px 92px; overflow-y: auto; }
 .hint { color: var(--text-dim); padding: 24px 0; }
 
 /* home recommendation rows */
@@ -57,9 +57,10 @@ main { grid-area: main; padding: 20px 28px; overflow-y: auto; }
 .t-author { font-size: 12px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t-dur { font-size: 12px; color: var(--text-dim); }
 
-/* bottom player bar */
+/* bottom player bar — always pinned to the bottom, never scrolls away */
 .playerbar {
-  grid-area: player; background: var(--surface);
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  background: var(--surface);
   border-top: 1px solid #333; display: flex; align-items: center;
   padding: 0 16px; color: var(--text-dim); gap: 14px;
 }
@@ -78,8 +79,12 @@ main { grid-area: main; padding: 20px 28px; overflow-y: auto; }
 #np:hover #np-title { color: var(--accent); }
 #np-title { color: var(--text); font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #np-author { font-size: 12px; }
-#progress { flex: 1; height: 6px; background: #3f3f3f; border-radius: 3px; cursor: pointer; position: relative; min-width: 120px; }
+#progress { flex: 1; height: 6px; background: #3f3f3f; border-radius: 3px; cursor: pointer; position: relative; min-width: 120px; touch-action: none; }
 #progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--accent); border-radius: 3px; }
+#progress.dragging #progress-fill::after, #ps-bar.dragging #ps-bar-fill::after {
+  content: ''; position: absolute; right: -5px; top: 50%; transform: translateY(-50%);
+  width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
+}
 #time { font-size: 12px; white-space: nowrap; }
 
 /* ---------- full-screen player ---------- */
@@ -157,7 +162,7 @@ main { grid-area: main; padding: 20px 28px; overflow-y: auto; }
 #ps-author { font-size: 13px; color: var(--text-dim); margin-top: 2px; }
 .ps-progress { width: 100%; max-width: 560px; display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .ps-progress span { font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-#ps-bar { flex: 1; height: 5px; background: #3f3f3f; border-radius: 3px; cursor: pointer; position: relative; }
+#ps-bar { flex: 1; height: 5px; background: #3f3f3f; border-radius: 3px; cursor: pointer; position: relative; touch-action: none; }
 #ps-bar:hover { height: 7px; }
 #ps-bar-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--accent); border-radius: 3px; }
 .ps-controls {
@@ -212,6 +217,15 @@ main { grid-area: main; padding: 20px 28px; overflow-y: auto; }
 .op-cast svg { width: 18px; height: 18px; fill: currentColor; }
 .op-cast:hover { background: rgba(255,255,255,.12); }
 .op-note { font-size: 12px; color: var(--text-dim); margin-top: 10px; line-height: 1.6; }
+.toast {
+  position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+  z-index: 90; background: #2c2c30; color: var(--text);
+  padding: 11px 18px; border-radius: 12px; font-size: 13px;
+  max-width: 84vw; text-align: center; line-height: 1.6;
+  box-shadow: 0 10px 30px rgba(0,0,0,.55);
+  animation: toastin .2s ease;
+}
+@keyframes toastin { from { opacity: 0; transform: translate(-50%, 8px); } }
 #ps-lyric-toggle {
   display: none;
 }

@@ -1,5 +1,20 @@
 # Changelog — YM Music (yt-music-clone)
 
+## v1.2.0 — 2026-12-25 🚀 播放列固定 + 一鍵投放 + 多裝置提速
+
+### Added
+- 📌 底部「正在播放」進度列改 position:fixed — 永遠釘在畫面下方，捲到哪都看得到
+- ✋ 全部進度條支援拖曳滑移（Pointer Events：按住拖曳即時預覽、放手才跳轉），觸控不捲頁
+- 🔊 輸出裝置改一鍵直呼系統選單：remote.prompt() → Cast SDK requestSession 自動降級 → 失敗原因以 toast 顯示（不再無聲無息）
+
+### Performance
+- 推薦頁多裝置提速：搜尋結果 6 小時快取、403 退避重試、舊快取兜底、重建佇列全裝置共用、stale-while-revalidate（3 台裝置同時刷新 4ms 秒回；冷建 1.6s/9 區塊）
+- 區塊並行抓取（併發 2，避開 YouTube 突發 403 限流）
+
+### Fixed
+- iOS 主喇叭路由（移除會切換通話模式的麥克風探測，避免聲音跑進聽筒）
+- `audio.remote.prompt()` 的 NotSupportedError 處理：自動改走 Cast SDK 選擇器
+
 ## v1.1.0 — 2026-12-25 🎧 輸出裝置 + 收藏 + 雙頁面推薦
 
 ### Added

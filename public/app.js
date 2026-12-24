@@ -234,14 +234,36 @@ function updateProgressUI() {
 audio.addEventListener('timeupdate', updateProgressUI);
 audio.addEventListener('durationchange', updateProgressUI);
 
-function seekTo(e, barEl) {
-  if (!currentTrack || !isFinite(audio.duration)) return;
-  const rect = barEl.getBoundingClientRect();
-  const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-  audio.currentTime = ratio * audio.duration;
+function bindSlider(barEl, fillEl, timeEl2) {
+  let dragging = false;
+  const pct = e => {
+    const r = barEl.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  };
+  barEl.addEventListener('pointerdown', e => {
+    if (!currentTrack || !isFinite(audio.duration)) return;
+    dragging = true;
+    try { barEl.setPointerCapture(e.pointerId); } catch {}
+    fillEl.style.width = (pct(e) * 100) + '%';
+    barEl.classList.add('dragging');
+  });
+  barEl.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const p = pct(e);
+    fillEl.style.width = (p * 100) + '%';
+    if (timeEl2) timeEl2.textContent = fmtTime(p * audio.duration);
+  });
+  const end = e => {
+    if (!dragging) return;
+    dragging = false;
+    barEl.classList.remove('dragging');
+    if (isFinite(audio.duration)) audio.currentTime = pct(e) * audio.duration;
+  };
+  barEl.addEventListener('pointerup', end);
+  barEl.addEventListener('pointercancel', () => { dragging = false; barEl.classList.remove('dragging'); });
 }
-progress.addEventListener('click', e => seekTo(e, progress));
-psBar.addEventListener('click', e => seekTo(e, psBar));
+bindSlider(progress, progressFill, timeEl);
+bindSlider(psBar, psBarFill, psCur);
 
 // --- player screen open/close ---
 function openPlayer() {
@@ -403,8 +425,7 @@ function updateFavUI() {
 }
 $('#btn-fav').addEventListener('click', () => {
   if (!currentTrack) return;
-  const added = toggleFav(currentTrack);
-  outNote.textContent = ''; // silence panel note if open
+  toggleFav(currentTrack);
 });
 
 function showFavs() {
@@ -438,98 +459,40 @@ function showFavs() {
   resultsEl.appendChild(grid);
 }
 
-// --- audio output devices (speaker/BT via setSinkId; Google Cast via Remote Playback) ---
-const outPanel = $('#out-panel');
-const outList = $('#out-list');
-const outNote = $('#out-note');
-const btnCast = $('#btn-cast');
-let sinkId = localStorage.getItem('ym-sink') || '';
-
-const sinkSupported = typeof audio.setSinkId === 'function';
-const castSupported = 'remote' in HTMLMediaElement.prototype;
-
-$('#btn-output').addEventListener('click', e => {
-  e.stopPropagation();
-  outPanel.classList.toggle('hidden');
-  if (!outPanel.classList.contains('hidden')) refreshOutputs();
-});
-// click anywhere else closes the panel
-document.addEventListener('click', e => {
-  if (outPanel.classList.contains('hidden')) return;
-  if (outPanel.contains(e.target) || e.target.closest('#btn-output')) return;
-  outPanel.classList.add('hidden');
-});
-
-async function refreshOutputs() {
-  outList.innerHTML = '';
-  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
-    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (!sinkSupported) {
-    outNote.textContent = isIOS
-      ? 'iPhone（Safari）不支援網頁內切換/Chromecast — 想投音響/電視請開「控制中心 → AirPlay」，或改用 iPhone 的 Chrome App 開本頁（可真正投放 Chromecast）。'
-      : '此瀏覽器不支援網頁切換輸出裝置 — 藍芽/喇叭請用系統的控制中心切換。';
-    // relabel the cast row so it doesn't look broken
-    btnCast.querySelector('span').textContent = isIOS ? '此裝置不支援 Chromecast' : '投放需使用 Chrome 瀏覽器';
-    btnCast.disabled = true;
-    btnCast.style.opacity = '.45';
-    return;
-  }
-  outNote.textContent = '';
-  btnCast.disabled = false;
-  btnCast.style.opacity = '';
-  btnCast.querySelector('span').textContent = '投放到 Google Cast 裝置';
-  btnCast.style.display = castSupported ? '' : 'none';
-  if (!castSupported) outNote.textContent = '此瀏覽器不支援網頁內 Cast — 請用 Chrome 選單（⋯）裡的「投放」投到 Chromecast。';
-  // NOTE: do NOT getUserMedia({audio:true}) here — activating the mic flips Android into
-  // call-mode routing (earpiece). Plain <audio> stays on the bottom loudspeaker by default.
-  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput');
-  // only real, named devices (no blank placeholders; hide duplicates of the default sink)
-  const others = devs.filter(d =>
-    d.deviceId !== 'default' && d.deviceId !== 'communications' && d.label && d.label.trim() !== '');
-  const items = [{ deviceId: '', label: '本機喇叭' },
-    ...others.map(d => ({ deviceId: d.deviceId, label: d.label }))];
-  for (const d of items) {
-    const b = document.createElement('button');
-    b.className = 'op-item' + (d.deviceId === sinkId ? ' on' : '');
-    b.textContent = d.label || '未知裝置';
-    b.addEventListener('click', async () => {
-      try {
-        await audio.setSinkId(d.deviceId);
-        sinkId = d.deviceId;
-        localStorage.setItem('ym-sink', sinkId);
-        refreshOutputs();
-      } catch (e) { outNote.textContent = '切換失敗：' + e.message; }
-    });
-    outList.appendChild(b);
-  }
+// --- audio output: 🔊 button pops the system/Chrome device sheet directly ---
+function toast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 4000);
 }
-if (navigator.mediaDevices?.addEventListener) {
-  navigator.mediaDevices.addEventListener('devicechange', () => {
-    if (!outPanel.classList.contains('hidden')) refreshOutputs();
-  });
-}
-btnCast.addEventListener('click', async () => {
-  // 1) Remote Playback API — iOS Chrome polyfills this natively and pops its own device sheet
-  //    (works with or without a loaded track; do NOT gate on currentTrack)
+
+$('#btn-output').addEventListener('click', async () => {
+  // 1) Remote Playback API — iOS Chrome polyfills it natively and pops its own device sheet
   if (audio.remote?.prompt) {
-    try { await audio.remote.prompt(); outNote.textContent = ''; return; }
-    catch (e) { outNote.textContent = '遠端播放啟動失敗：' + (e.name || '') + ' ' + e.message; return; }
+    try { await audio.remote.prompt(); return; }
+    catch (e) {
+      // NotSupportedError（此時 Chrome 認為沒裝置）→ 先試 Cast SDK 的選擇器，別直接放棄
+      if (window.cast?.framework) {
+        try { cast.framework.CastContext.getInstance().requestSession(); return; } catch {}
+      }
+      toast(e.name === 'NotSupportedError'
+        ? '目前找不到可投放的裝置 — 請確認聲霸已開機且與手機在同一個 WiFi；或用 Chrome 底部選單（⋯）的「投放」、控制中心 AirPlay。'
+        : '遠端播放啟動失敗：' + (e.name || '') + ' ' + e.message);
+      return;
+    }
   }
-  // 2) Cast Web SDK fallback (desktop Chrome)
-  if (window.__castReady && window.cast?.framework) {
+  // 2) Cast Web SDK（framework 已載入就用）
+  if (window.cast?.framework) {
     cast.framework.CastContext.getInstance().requestSession();
-    outNote.textContent = '';
     return;
   }
   const ua = navigator.userAgent;
   const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (isIOS) {
-    outNote.textContent = '此 iOS 瀏覽器沒有提供播放裝置 API — 請用 iPhone 版 Chrome 開本頁，或用控制中心 → AirPlay。';
-  } else if (!window.__castDone) {
-    outNote.textContent = '投放元件載入中 — 請再按一次。';
-  } else {
-    outNote.textContent = '投放元件載入失敗 — 請改用 Chrome 選單（⋯）裡的「投放」。';
-  }
+  if (isIOS) toast('此 iOS 瀏覽器沒有提供播放裝置 API — 請用 iPhone 版 Chrome 開本頁，或用控制中心 → AirPlay。');
+  else if (!window.__castDone) toast('投放元件載入中 — 請再按一次。');
+  else toast('投放元件載入失敗 — 請改用 Chrome 選單（⋯）裡的「投放」。');
 });
 
 // --- Google Cast: real audio casting via Cast Web SDK (Default Media Receiver) ---
@@ -555,7 +518,7 @@ function initCast() {
 }
 // wait for the cast framework to finish loading (index.html sets __castReady/__castDone)
 (function waitCast() {
-  if (window.__castReady && window.cast?.framework) { initCast(); return; }
+  if (window.cast?.framework) { initCast(); return; }
   if (window.__castDone) return; // SDK failed to load
   setTimeout(waitCast, 300);
 })();
@@ -573,6 +536,4 @@ async function castLoad(t) {
     await s.loadMedia(new chrome.cast.media.LoadRequest(media));
   } catch (e) { console.error('[cast]', e.message); }
 }
-if (sinkId && sinkSupported) audio.setSinkId(sinkId).catch(() => {});
-
 loadHome(true);
