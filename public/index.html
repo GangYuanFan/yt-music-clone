@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>YM Music</title>
+<link rel="stylesheet" href="/style.css?v=20261224j">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">🎵 YM Music</div>
+    <input id="search" type="search" placeholder="搜尋歌曲、專輯、歌手…" autocomplete="off">
+  </header>
+  <nav class="sidebar">
+    <a class="nav-item active">🏠 首頁</a>
+    <a class="nav-item">🔥 熱門推薦</a>
+    <a class="nav-item">💚 收藏歌單</a>
+  </nav>
+  <main id="content">
+    <div id="home"><div class="hint">🏠 載入推薦中…</div></div>
+    <div id="results" style="display:none"></div>
+  </main>
+  <footer class="playerbar">
+    <button id="btn-play" class="pbtn" title="播放/暫停">
+      <svg class="ic ic-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+      <svg class="ic ic-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+    </button>
+    <div id="np"><div id="np-title">—</div><div id="np-author"></div></div>
+    <div id="progress"><div id="progress-fill"></div></div>
+    <span id="time">0:00 / 0:00</span>
+    <audio id="audio" preload="none"></audio>
+  </footer>
+
+  <div id="player-screen">
+    <div class="ps-top">
+      <button id="ps-close" title="收起">
+        <svg viewBox="0 0 24 24"><path d="M7.4 8.6 12 13.2l4.6-4.6L18 10l-6 6-6-6z"/></svg>
+      </button>
+      <div class="ps-head">正在播放</div>
+    </div>
+    <div class="ps-art-wrap">
+      <img id="ps-art" alt="">
+      <div id="ps-lyrics" class="hidden"></div>
+    </div>
+    <div class="ps-info">
+      <div id="ps-title">—</div>
+      <div id="ps-author"></div>
+    </div>
+    <div class="ps-progress">
+      <span id="ps-cur">0:00</span>
+      <div id="ps-bar"><div id="ps-bar-fill"></div></div>
+      <span id="ps-dur">0:00</span>
+    </div>
+    <div class="ps-controls">
+      <button id="btn-shuffle" class="ps-toggle" title="隨機播放">
+        <svg viewBox="0 0 24 24"><path d="M17 4h3v3h-2.4l-3.9 4.6L12.6 10 17 4zM3 6h4.5l2.5 3-1.6 1.9L6 8H3V6zm14 8h3v6h-3v-2.4l-4.3-5 1.6-1.9L18 14zM3 18v-2h3l5.8-6.9 1.6 1.9L7.5 18H3z"/></svg>
+      </button>
+      <button id="btn-prev" title="上一首">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+      </button>
+      <button id="ps-play" class="ps-playbtn" title="播放/暫停">
+        <svg class="ic ic-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        <svg class="ic ic-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+      </button>
+      <button id="btn-next" title="下一首">
+        <svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+      </button>
+      <button id="btn-repeat" class="ps-toggle" title="循環模式">
+        <svg class="ic-repeat" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
+        <svg class="ic-repeat-one hidden" viewBox="0 0 24 24"><path d="M13 15V9h-1l-2 1v1h1.5v4H13zm-2 4a7 7 0 1 1 0-14 7 7 0 0 1 0 14zm0 2a9 9 0 1 0 0-18 9 9 0 0 0 0 18z" opacity="0"/><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-9.5h-1.2L10 8.4v1.1l1.3-.6V13H13V7.5z"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js?v=20261224j"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "name": "yt-music-clone",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "youtubei.js": "^18.3.0"
+  }
+}
