@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Innertube, Platform } from 'youtubei.js';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { existsSync, mkdirSync, statSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -63,7 +63,8 @@ async function downloadViaInnertube(videoId, file) {
   try {
     for (let pos = 0; pos < total; pos += CHUNK) {
       const end = Math.min(pos + CHUNK - 1, total - 1);
-      const r = await fetch(url, { headers: { Range: `bytes=${pos}-${end}` } });
+      // 15s timeout per chunk — googlevideo 偶發掛住時快降級到 yt-dlp，不要無聲吊死
+      const r = await fetch(url, { headers: { Range: `bytes=${pos}-${end}` }, signal: AbortSignal.timeout(15000) });
       if (!r.ok) throw new Error(`chunk ${pos}: upstream ${r.status}`);
       await new Promise((ok, bad) => {
         r.body.on('error', bad);
@@ -91,6 +92,8 @@ async function ytdlpMeta(videoId) {
 
 function getAudioPath(videoId) {
   const file = path.join(CACHE_DIR, `${videoId}.m4a`);
+  // 清掉損壞的 0-byte 殘檔（伺服器被殺時 yt-dlp 半途而死會留下，會讓快取判斷與下載互相卡死）
+  try { if (existsSync(file) && statSync(file).size === 0) rmSync(file); } catch {}
   if (existsSync(file) && statSync(file).size > 0) return Promise.resolve(file);
   if (dlInflight.has(videoId)) return dlInflight.get(videoId);
   const onceYtdlp = () => new Promise((ok, bad) => {
@@ -122,6 +125,7 @@ function getAudioPath(videoId) {
 
 // --- lyrics (U2.5: LRCLIB, synced LRC + plain) ---
 const lyricsCache = new Map(); // key artist|title -> {synced, plain}
+const trackInfoCache = new Map(); // videoId -> {videoId,title,author,duration} 真實音樂 metadata
 const LYRICS_TTL = 24 * 60 * 60 * 1000;
 
 function parseLrc(lrc) {
@@ -158,55 +162,98 @@ function artistMatches(cand, artist) {
   return b.includes(a) || a.includes(b);
 }
 
-async function fetchLyrics(title, artist) {
-  const key = `${artist}|${title}`;
-  const hit = lyricsCache.get(key);
-  if (hit && Date.now() - hit.at < LYRICS_TTL) return hit.data;
+function durationMatches(candDur, ours) {
+  if (ours == null) return true; // unknown → can't validate
+  if (!candDur) return true; // candidate has no duration info
+  const cs = durToSec(candDur);
+  return Math.abs(cs - ours) <= 8;
+}
+
+function durToSec(d) {
+  const p = String(d).split(':').map(Number);
+  return p.reduce((acc, v) => acc * 60 + v, 0) || 0;
+}
+
+const candsCache = new Map(); // artist|title|durSec → accepted candidates array
+const CANDS_TTL = 60 * 60 * 1000;
+
+// 收集所有通過驗證的候選（同名歌可能有多個官方版本：原版/合唱版/粵語版…）
+async function lyricsCandidates(title, artist, durSec) {
+  const key = `${artist}|${title}|${durSec ?? ''}`;
+  const hit = candsCache.get(key);
+  if (hit && Date.now() - hit.at < CANDS_TTL) return hit.cands;
   const headers = { 'Lrclib-Client': 'yt-music-clone', 'User-Agent': 'yt-music-clone/0.1 (personal)' };
-  // split "artist - title" style video titles so we never search the wrong song
   let effTitle = cleanTitle(title), effArtist = cleanTitle(artist);
   const mm = effTitle.match(/^(.+?)\s*[-–—]\s*(.+)$/);
   if (mm) {
     if (!effArtist || !effArtist.replace(/\s/g, '')) { effArtist = cleanTitle(mm[1]); effTitle = cleanTitle(mm[2]); }
     else if (normTxt(mm[1]).includes(normTxt(effArtist))) { effTitle = cleanTitle(mm[2]); }
   }
-  // wrong-song lyrics are worse than no lyrics: never use artist-less loose queries
+  if (!effArtist && durSec == null) { candsCache.set(key, { at: Date.now(), cands: [] }); return []; }
   const attempts = effArtist
     ? [
       { track_name: effTitle, artist_name: effArtist },
       { q: `${effArtist} ${effTitle}`, exact: true },
     ]
-    : [
-      { track_name: effTitle },
-    ];
-  let raw = null;
-  const ok = r => r && (r.syncedLyrics || r.plainLyrics);
+    : [{ q: effTitle }];
+  const titleMatch = c => {
+    const a = normTxt(c), b = normTxt(effTitle);
+    if (b.length < 2) return false;
+    if (a === b) return true;
+    if (!(a.includes(b) || b.includes(a))) return false;
+    return Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.7;
+  };
+  const accept = (artistName, trackName, dur) => durationMatches(dur, durSec) &&
+    (artistMatches(artistName, effArtist) || (durSec != null && titleMatch(trackName)));
+  const accepted = [];
+  const pushAcc = c => {
+    if (!c || !(c.syncedLyrics || c.plainLyrics)) return;
+    if (accepted.some(x => x.artistName === c.artistName && x.trackName === c.trackName && durToSec(c.duration) === durToSec(x.duration))) return;
+    accepted.push(c);
+  };
   for (const a of attempts) {
-    const loose = a.loose;
     const qs = a.q !== undefined ? { q: a.q } : { track_name: effTitle, artist_name: effArtist };
     try {
       const r = await fetch(`https://lrclib.net/api/get?${new URLSearchParams(qs)}`, { headers, signal: AbortSignal.timeout(8000) });
-      if (r.ok) {
-        const j = await r.json();
-        if (ok(j) && artistMatches(j.artistName, loose ? '' : effArtist)) raw = j;
-      }
+      if (r.ok) { const j = await r.json(); if (accept(j.artistName, j.trackName, j.duration)) pushAcc(j); }
     } catch {}
-    if (ok(raw)) break;
     try {
       const r = await fetch(`https://lrclib.net/api/search?${new URLSearchParams(qs)}`, { headers, signal: AbortSignal.timeout(8000) });
       if (r.ok) {
         const arr = await r.json();
-        const cands = (Array.isArray(arr) ? arr : []).filter(x => (x.syncedLyrics || x.plainLyrics) && artistMatches(x.artistName, loose ? '' : effArtist));
-        raw = cands.find(x => x.syncedLyrics) || cands[0] || null;
+        (Array.isArray(arr) ? arr : []).forEach(x => { if (accept(x.artistName, x.trackName, x.duration)) pushAcc(x); });
       }
     } catch {}
-    if (ok(raw)) break;
   }
+  // 排序：完全同名的版本優先 → 長度最接近 → 有同步歌詞優先
+  accepted.sort((x, y) => {
+    const ex = normTxt(x.trackName) === normTxt(effTitle) ? 0 : 1;
+    const ey = normTxt(y.trackName) === normTxt(effTitle) ? 0 : 1;
+    if (ex !== ey) return ex - ey;
+    const dx = durSec != null ? Math.abs(durToSec(x.duration) - durSec) : 9999;
+    const dy = durSec != null ? Math.abs(durToSec(y.duration) - durSec) : 9999;
+    if (dx !== dy) return dx - dy;
+    return (y.syncedLyrics ? 1 : 0) - (x.syncedLyrics ? 1 : 0);
+  });
+  candsCache.set(key, { at: Date.now(), cands: accepted });
+  return accepted;
+}
+
+async function fetchLyrics(title, artist, durSec, index = 0) {
+  const cands = await lyricsCandidates(title, artist, durSec);
+  const raw = cands[Math.min(Math.max(index, 0), cands.length - 1)] || null;
+  // 版本標籤：去掉共同歌名核心，剩下的就是版本名（合唱版/粵語版…）
+  const coreNorm = normTxt(cleanTitle(title));
+  const variants = cands.length > 1 ? cands.map((c, i) => {
+    let label = normTxt(c.trackName).replace(coreNorm, '').trim();
+    label = label.replace(/^[（(]\s*|[）)]\s*$/g, '');
+    return { index: i, label: label || '原版' };
+  }) : [];
   const data = {
     synced: raw?.syncedLyrics ? parseLrc(s2t(raw.syncedLyrics)) : null,
     plain: raw?.plainLyrics ? s2t(raw.plainLyrics) : null,
+    variants,
   };
-  lyricsCache.set(key, { at: Date.now(), data });
   return data;
 }
 
@@ -214,6 +261,21 @@ async function fetchLyrics(title, artist) {
 let yt = null;
 Innertube.create().then(c => { yt = c; console.log('[yt-music-clone] InnerTube ready'); })
   .catch(e => console.error('[yt-music-clone] InnerTube init failed:', e.message));
+
+// 歌詞版本偏好（每支影片記住使用者選的版本，跨裝置生效）
+const PREFS_FILE = path.join(__dirname, 'data', 'variant-prefs.json');
+let prefsData = null;
+function loadPrefs() {
+  if (prefsData) return prefsData;
+  try { prefsData = JSON.parse(readFileSync(PREFS_FILE, 'utf8')); } catch { prefsData = {}; }
+  return prefsData;
+}
+function savePrefs() {
+  try {
+    mkdirSync(path.dirname(PREFS_FILE), { recursive: true });
+    writeFileSync(PREFS_FILE, JSON.stringify(prefsData));
+  } catch (e) { console.error('[prefs] save failed:', e.message); }
+}
 
 function normItem(it) {
   if (!it) return null;
@@ -469,12 +531,64 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (pathname === '/api/trackinfo') {
+    // 由 YouTube Music 取得真實的 title/artist/duration（解救 home feed 歌手欄空白 + 羅馬拚音問題）
+    const videoId = u.searchParams.get('videoId');
+    if (!videoId || !/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) return json(res, 400, { error: 'bad videoId' });
+    try {
+      if (!trackInfoCache.has(videoId)) {
+        let info = null;
+        try {
+          const gi = await yt.music.getInfo(videoId);
+          const bi = gi.basic_info || {};
+          info = {
+            videoId,
+            title: String(bi.title ?? gi.title ?? ''),
+            author: String(bi.author ?? gi.author ?? ''),
+            duration: Math.round(bi.duration ?? gi.duration ?? 0),
+          };
+        } catch (e) { console.error('[trackinfo]', videoId, e.message); }
+        trackInfoCache.set(videoId, info);
+      }
+      const info = trackInfoCache.get(videoId);
+      if (!info) return json(res, 404, { error: 'no trackinfo' });
+      return json(res, 200, info);
+    } catch (e) {
+      return json(res, 502, { error: `trackinfo failed: ${e.message}` });
+    }
+  }
+
   if (pathname === '/api/lyrics') {
     const title = u.searchParams.get('title')?.trim();
     const artist = (u.searchParams.get('artist')?.trim() || '').replace(/^undefined$/i, '');
+    const durParam = u.searchParams.get('duration')?.trim() || '';
+    let durSec = null;
+    if (/^\d+(:\d{1,2}){0,2}$/.test(durParam)) {
+      durSec = durParam.split(':').map(Number).reduce((acc, v) => acc * 60 + v, 0) || null;
+    }
     if (!title) return json(res, 400, { error: 'missing title' });
     try {
-      return json(res, 200, await fetchLyrics(title, artist));
+      // 同名歌可能有多個官方版本（原版/合唱版/粵語版）→ 支援候選清單 + 版本切換
+      if (u.searchParams.get('candidates') === '1') {
+        const cands = await lyricsCandidates(title, artist, durSec);
+        const coreNorm = normTxt(cleanTitle(title));
+        const variants = cands.map((c, i) => {
+          let label = normTxt(c.trackName).replace(coreNorm, '').trim();
+          label = label.replace(/^[（(]\s*|[）)]\s*$/g, '');
+          return { index: i, label: label || '原版', trackName: c.trackName, duration: c.duration, synced: !!c.syncedLyrics };
+        });
+        return json(res, 200, { variants });
+      }
+      // 版本偏好：無 index 時使用該影片上次選的版本（跨裝置）
+      const vid = u.searchParams.get('videoId') || '';
+      const hasIndex = u.searchParams.has('index');
+      const idxParam = Number(u.searchParams.get('index') || 0) || 0;
+      const prefs = loadPrefs();
+      const idx = hasIndex ? idxParam : (vid && Number.isInteger(prefs[vid]) ? prefs[vid] : 0);
+      if (hasIndex && u.searchParams.get('remember') === '1' && vid) { prefs[vid] = idxParam; savePrefs(); }
+      const data = await fetchLyrics(title, artist, durSec, idx);
+      data.index = idx;
+      return json(res, 200, data);
     } catch (e) {
       return json(res, 502, { error: `lyrics failed: ${e.message}` });
     }
@@ -518,9 +632,9 @@ const server = http.createServer(async (req, res) => {
           } catch (e) { console.error('[meta]', videoId, e.message); }
         }
       }
-      // wait until the requested start offset exists on disk (usually ~1-2s: yt-dlp extraction)
+      // wait until the requested start offset exists on disk (yt-dlp extraction can take 30-60s with degraded JS runtime)
       const t0 = Date.now();
-      while (sizeNow() <= start && dlInflight.has(videoId) && Date.now() - t0 < 30000) await sleep(200);
+      while (sizeNow() <= start && dlInflight.has(videoId) && Date.now() - t0 < 60000) await sleep(200);
       const size = sizeNow();
       if (size <= start) return json(res, 502, { error: 'download failed or too slow' });
       const pump = async (from, limit) => {

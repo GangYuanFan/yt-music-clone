@@ -41,6 +41,9 @@ let qIndex = -1;
 let shuffle = false;
 let repeat = 0; // 0 off, 1 all, 2 one
 let currentTrack = null;
+let fallbackSet = new Set();   // 目前這首歌已試過失敗的 videoId
+let fallbackOrigin = null;     // 備援追蹤用：原始歌名
+let fallbackAlts = null;       // 備援候選清單（同首歌的其他上傳）
 let lyricsRequestedFor = null;
 let lyricsData = null;      // {synced, plain} for current track
 let lines = [];
@@ -64,6 +67,21 @@ function renderInto(el, arr, plain) {
   lines = [];
   activeIdx = -1;
   el.classList.remove('hint');
+  // 同名歌多版本（原版/合唱版/粵語版…）→ 版本切換列
+  if (lyricsData?.variants?.length > 1) {
+    const chips = document.createElement('div');
+    chips.className = 'lyr-chips';
+    lyricsData.variants.forEach(v => {
+      const b = document.createElement('button');
+      b.className = 'lyr-chip' + (v.index === lyricsData.index ? ' on' : '');
+      b.textContent = v.label;
+      b.addEventListener('click', () => loadLyricsIndex(v.index));
+      chips.appendChild(b);
+    });
+    el.appendChild(chips);
+  }
+  const wrap = document.createElement('div');
+  el.appendChild(wrap);
   if (arr && arr.length) {
     synced = true;
     arr.forEach((l, i) => {
@@ -71,7 +89,7 @@ function renderInto(el, arr, plain) {
       d.className = 'ly-line';
       d.textContent = l.text || '♪';
       d.addEventListener('click', () => { audio.currentTime = l.t; });
-      el.appendChild(d);
+      wrap.appendChild(d);
       lines.push({ t: l.t, el: d });
     });
   } else {
@@ -80,7 +98,7 @@ function renderInto(el, arr, plain) {
       const d = document.createElement('div');
       d.className = 'ly-line';
       d.textContent = ln || ' ';
-      el.appendChild(d);
+      wrap.appendChild(d);
     }
   }
   el.scrollTop = 0;
@@ -96,18 +114,67 @@ function showLyrics() {
   renderInto(psLyrics, lyricsData.synced, lyricsData.plain);
 }
 
+// 版本切換：同一首歌的多個官方版本（合唱版/粵語版…）
+async function loadLyricsIndex(i) {
+  if (!lyricsData?._q) return;
+  const { title, artist, dur } = lyricsData._q;
+  lyricsData.index = i;
+  psLyrics.classList.add('hint');
+  psLyrics.textContent = '🎤 載入歌詞版本…';
+  try {
+    const r = await fetch(`/api/lyrics?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist || '')}&duration=${dur ?? ''}&index=${i}&videoId=${encodeURIComponent(currentTrack?.videoId || '')}&remember=1`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    if (lyricsRequestedFor !== currentTrack?.videoId) return;
+    lyricsData.synced = d.synced;
+    lyricsData.plain = d.plain;
+    lyricsData.variants = d.variants || lyricsData.variants;
+    showLyrics();
+  } catch (e) { toast('載入失敗：' + e.message); }
+}
+
 async function loadLyrics(t) {
   lyricsData = null;
   lyricsRequestedFor = t.videoId;
   showLyrics();
+  // duration: 用歌曲資料，沒有就等 <audio> 的 metadata（快取引擎會先送出檔頭，幾秒內拿得到）
+  const toSec = d => {
+    if (d == null || d === '') return null;
+    if (isFinite(d)) return Math.round(d);
+    const p = String(d).split(':').map(Number);
+    if (p.some(Number.isNaN)) return null;
+    return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p.length === 2 ? p[0] * 60 + p[1] : null;
+  };
+  let durSec = toSec(t.duration);
+  if (!durSec) {
+    for (let i = 0; i < 25 && lyricsRequestedFor === t.videoId; i++) {
+      if (isFinite(audio.duration) && audio.duration > 0) { durSec = Math.round(audio.duration); break; }
+      await new Promise(r => setTimeout(r, 200));
+    }
+    if (lyricsRequestedFor !== t.videoId) return;
+  }
+  // 歌手缺失或標題髒（如「甲乙丙丁Strangers」＋羅馬拚音歌手）→ 先跟 YouTube Music 拿真實 title/author/duration
+  let qTitle = t.title || '', qArtist = t.author || '';
+  if (!qArtist || !durSec) {
+    try {
+      const r = await fetch(`/api/trackinfo?videoId=${encodeURIComponent(t.videoId)}`);
+      if (r.ok) {
+        const info = await r.json();
+        if (info.title) qTitle = info.title;
+        if (info.author) qArtist = info.author;
+        if (info.duration) durSec = info.duration;
+      }
+    } catch {}
+  }
   try {
-    const r = await fetch(`/api/lyrics?title=${encodeURIComponent(t.title)}&artist=${encodeURIComponent(t.author)}`);
+    const r = await fetch(`/api/lyrics?title=${encodeURIComponent(qTitle)}&artist=${encodeURIComponent(qArtist || '')}&duration=${durSec ?? ''}&videoId=${encodeURIComponent(t.videoId || '')}`);
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     if (lyricsRequestedFor !== t.videoId) return; // track changed meanwhile
-    lyricsData = { synced: data.synced, plain: data.plain };
+    lyricsData = { synced: data.synced, plain: data.plain, variants: data.variants || [], index: data.index ?? 0, _q: { title: qTitle, artist: qArtist || '', dur: durSec ?? '' } };
     showLyrics();
   } catch (e) {
+    if (lyricsRequestedFor !== t.videoId) return;
     psLyrics.classList.add('hint');
     psLyrics.textContent = `歌詞載入失敗：${e.message}`;
   }
@@ -157,7 +224,13 @@ function startTrack(t) {
   audio.play().catch(() => {});
 }
 
-function playTrack(t, list) {
+function playTrack(t, list, isFallback) {
+  // 自動換來源：同一首歌的手動點擊會重置備援清單；備援切換不重置
+  if (!isFallback && (!fallbackOrigin || fallbackOrigin !== (t.title || ''))) {
+    fallbackSet = new Set();
+    fallbackOrigin = t.title || null;
+    fallbackAlts = null;
+  }
   if (Array.isArray(list) && list.length) {
     queue = list.slice();
     qIndex = queue.findIndex(x => x.videoId === t.videoId);
@@ -216,9 +289,29 @@ audio.addEventListener('ended', () => {
   if (repeat === 2) { audio.currentTime = 0; audio.play(); }
   else nextTrack(false);
 });
-audio.addEventListener('error', () => {
-  $('#np-title').textContent = '⚠️ 音訊載入失敗，換一首吧';
+audio.addEventListener('error', async () => {
   setPlayingUI(false);
+  if (!currentTrack) { $('#np-title').textContent = '⚠️ 音訊載入失敗'; return; }
+  // 自動換來源：同一首歌逐個嘗試其他上傳版本（YouTube 新防護鎖死官方 MV 時的救兵）
+  fallbackSet.add(currentTrack.videoId);
+  try {
+    if (!fallbackAlts) {
+      const q = `${currentTrack.author || ''} ${currentTrack.title || ''}`.trim();
+      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+      const d = await r.json();
+      fallbackAlts = (d.items || []).filter(x => x.videoId && x.videoId !== currentTrack.videoId);
+    } else {
+      fallbackAlts = fallbackAlts.filter(x => !fallbackSet.has(x.videoId));
+    }
+    const alt = fallbackAlts.find(x => !fallbackSet.has(x.videoId));
+    if (alt) {
+      fallbackSet.add(alt.videoId);
+      toast('⚠️ 此來源無法播放 — 自動切換其他版本');
+      playTrack(alt, null, true);
+      return;
+    }
+  } catch {}
+  $('#np-title').textContent = '⚠️ 音訊載入失敗，換一首吧';
 });
 
 function updateProgressUI() {

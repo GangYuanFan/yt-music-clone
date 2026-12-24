@@ -1,5 +1,21 @@
 # Changelog — YM Music (yt-music-clone)
 
+## v1.2.1 — 2026-12-25 🎤 歌詞版本切換 + 自動換來源
+
+### Added
+- 🎤 歌詞版本切換：同名歌有多個官方版本（原版/合唱版/粵語版）時，歌詞區頂部出現版本膠囊，點擊即切換；選擇記住（server 端，跨裝置）
+- 📡 `/api/trackinfo`：以 videoId 向 YouTube Music 取得真實 title/artist/duration，救援 home feed 髒資料（空歌手、羅馬拚音、黏標題）
+- 🛟 播放自動換來源：音訊載入失敗時自動搜尋同首歌其他上傳版本並改播（逐個嘗試、跳過已失敗來源），被 YouTube 鎖死的歌不再卡死
+
+### Fixed
+- 歌詞錯配（LEMONADE/甲乙丙丁）：加入**歌曲長度比對**（±8s）＋歌名長度比閾值（0.7）＋無歌手無長度時寧可不給，不猜
+- 長歌下載無聲吊死：innertube 分塊加 15s timeout，失敗快速降級 yt-dlp；首次播放等待上限 30s→60s
+- 0-byte 損壞快取檔導致下載互相卡死：載入前自動清理
+- innertube 下載引擎 `createWriteStream` 未定義（一直默默退回 yt-dlp）
+
+### Performance
+- 首頁多裝置提速：搜尋 6h 快取、403 退避重試、重建佇列共用、stale-while-revalidate（3 台同時刷新 4ms；冷建 1.6s/9 區塊）
+
 ## v1.2.0 — 2026-12-25 🚀 播放列固定 + 一鍵投放 + 多裝置提速
 
 ### Added

@@ -30,7 +30,7 @@ body {
 .nav-item { color: var(--text-dim); padding: 10px 16px; border-radius: 8px; cursor: pointer; text-decoration: none; }
 .nav-item.active { background: var(--surface); color: var(--text); font-weight: 600; }
 .nav-item:hover { background: var(--surface2); }
-main { grid-area: main; padding: 20px 28px 92px; overflow-y: auto; }
+main { grid-area: main; padding: 20px 28px 104px; overflow-y: auto; }
 .hint { color: var(--text-dim); padding: 24px 0; }
 
 /* home recommendation rows */
@@ -62,7 +62,7 @@ main { grid-area: main; padding: 20px 28px 92px; overflow-y: auto; }
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
   background: var(--surface);
   border-top: 1px solid #333; display: flex; align-items: center;
-  padding: 0 16px; color: var(--text-dim); gap: 14px;
+  padding: 8px 16px; color: var(--text-dim); gap: 14px;
 }
 .pbtn {
   background: var(--text); color: #000; border: none; border-radius: 50%;
@@ -79,8 +79,8 @@ main { grid-area: main; padding: 20px 28px 92px; overflow-y: auto; }
 #np:hover #np-title { color: var(--accent); }
 #np-title { color: var(--text); font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #np-author { font-size: 12px; }
-#progress { flex: 1; height: 6px; background: #3f3f3f; border-radius: 3px; cursor: pointer; position: relative; min-width: 120px; touch-action: none; }
-#progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--accent); border-radius: 3px; }
+#progress { flex: 1; height: 12px; background: #3f3f3f; border-radius: 6px; cursor: pointer; position: relative; min-width: 120px; touch-action: none; }
+#progress-fill { position: absolute; left: 0; top: 3px; bottom: 3px; width: 0%; background: var(--accent); border-radius: 3px; }
 #progress.dragging #progress-fill::after, #ps-bar.dragging #ps-bar-fill::after {
   content: ''; position: absolute; right: -5px; top: 50%; transform: translateY(-50%);
   width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
@@ -141,6 +141,13 @@ main { grid-area: main; padding: 20px 28px 92px; overflow-y: auto; }
   font-weight: 700; font-size: 22px; transform: scale(1.03);
 }
 .ly-line:hover { background: rgba(255,255,255,.06); }
+.lyr-chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 14px; }
+.lyr-chip {
+  background: rgba(255,255,255,.08); border: 1px solid transparent;
+  color: var(--text-dim); border-radius: 16px; cursor: pointer;
+  padding: 7px 14px; font-size: 12px;
+}
+.lyr-chip.on { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .ps-info { width: 100%; max-width: 560px; display: flex; align-items: center; gap: 12px; }
 .ps-info-text { flex: 1; min-width: 0; }
 #btn-fav {
@@ -162,8 +169,8 @@ main { grid-area: main; padding: 20px 28px 92px; overflow-y: auto; }
 #ps-author { font-size: 13px; color: var(--text-dim); margin-top: 2px; }
 .ps-progress { width: 100%; max-width: 560px; display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .ps-progress span { font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-#ps-bar { flex: 1; height: 5px; background: #3f3f3f; border-radius: 3px; cursor: pointer; position: relative; touch-action: none; }
-#ps-bar:hover { height: 7px; }
+#ps-bar { flex: 1; height: 11px; background: #3f3f3f; border-radius: 6px; cursor: pointer; position: relative; touch-action: none; }
+#ps-bar:hover { height: 13px; }
 #ps-bar-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--accent); border-radius: 3px; }
 .ps-controls {
   width: 100%; max-width: 560px;
@@ -259,8 +266,8 @@ main { grid-area: main; padding: 20px 28px 92px; overflow-y: auto; }
   .section { margin-bottom: 20px; }
   .track { gap: 10px; padding: 6px 8px; }
   .thumb { width: 42px; height: 42px; }
-  .playerbar { padding: 0 10px; gap: 10px; }
-  .pbtn { width: 38px; height: 38px; }
+  .playerbar { padding: 8px 10px; gap: 10px; }
+  .pbtn { width: 42px; height: 42px; }
   .pbtn svg { width: 20px; height: 20px; }
   #np { flex: 1 1 auto; }
   #time { display: none; }
