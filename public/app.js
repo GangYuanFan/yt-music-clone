@@ -151,6 +151,8 @@ function startTrack(t) {
   markActive(t.videoId);
   audio.src = `/api/stream?videoId=${encodeURIComponent(t.videoId)}`;
   loadLyrics(t);
+  updateFavUI();
+  if (casting) castLoad(t); // user switched track while casting → push it to the TV/speaker
   fetch('/api/plays', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) }).catch(() => {});
   audio.play().catch(() => {});
 }
@@ -269,14 +271,21 @@ $('#btn-repeat').addEventListener('click', () => {
 });
 
 // --- home (dynamic recommendations) ---
-async function loadHome(fresh) {
+async function loadHome(fresh, mode) {
   resultsEl.style.display = 'none';
   homeEl.style.display = '';
   try {
-    const r = await fetch('/api/home' + (fresh ? '?fresh=1' : ''));
+    const r = await fetch('/api/home' + (fresh ? '?fresh=1' : '') + (mode === 'hot' ? '&mode=hot' : ''));
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     homeEl.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'hint';
+    head.style.padding = '4px 0 16px';
+    head.textContent = mode === 'hot'
+      ? '📈 熱門推薦 — 全球正在聽的排行榜（不摻個人化）'
+      : '🏠 首頁 — 為你個人化：常聽、節慶、隨機主題，每次進來都不同';
+    homeEl.appendChild(head);
     for (const sec of d.sections || []) {
       const row = document.createElement('div');
       row.className = 'section';
@@ -353,8 +362,217 @@ document.querySelectorAll('.nav-item').forEach(el => {
   el.addEventListener('click', () => {
     document.querySelectorAll('.nav-item').forEach(x => x.classList.remove('active'));
     el.classList.add('active');
+    closeDrawer();
     if (el.textContent.includes('首頁')) loadHome(true); // every visit re-shuffles recommendations
+    else if (el.textContent.includes('熱門')) loadHome(true, 'hot');
+    else if (el.textContent.includes('收藏')) showFavs();
   });
 });
+
+// --- mobile drawer (☰ 漢堡選單) ---
+const sidebarEl = $('#sidebar');
+const backdropEl = $('#menu-backdrop');
+$('#btn-menu').addEventListener('click', () => {
+  sidebarEl.classList.toggle('open');
+  backdropEl.classList.toggle('hidden', !sidebarEl.classList.contains('open'));
+});
+function closeDrawer() {
+  sidebarEl.classList.remove('open');
+  backdropEl.classList.add('hidden');
+}
+backdropEl.addEventListener('click', closeDrawer);
+
+// --- favorites (收藏歌曲) ---
+const FAV_KEY = 'ym-favs';
+const loadFavs = () => { try { return JSON.parse(localStorage.getItem(FAV_KEY)) || []; } catch { return []; } };
+const saveFavs = list => localStorage.setItem(FAV_KEY, JSON.stringify(list));
+const isFav = t => loadFavs().some(x => x.videoId === t.videoId);
+function toggleFav(t) {
+  const list = loadFavs();
+  const i = list.findIndex(x => x.videoId === t.videoId);
+  if (i >= 0) list.splice(i, 1); else list.unshift({ ...t, favAt: Date.now() });
+  saveFavs(list);
+  updateFavUI();
+  return i < 0;
+}
+function updateFavUI() {
+  const on = currentTrack && isFav(currentTrack);
+  const b = $('#btn-fav');
+  b.classList.toggle('on', on);
+  if (on) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); }
+}
+$('#btn-fav').addEventListener('click', () => {
+  if (!currentTrack) return;
+  const added = toggleFav(currentTrack);
+  outNote.textContent = ''; // silence panel note if open
+});
+
+function showFavs() {
+  resultsEl.style.display = '';
+  homeEl.style.display = 'none';
+  const favs = loadFavs();
+  resultsEl.innerHTML = `<h1 style="font-size:20px;margin-bottom:14px">💚 收藏歌單（${favs.length}）</h1>`;
+  if (!favs.length) {
+    resultsEl.innerHTML += '<div class="hint">還沒有收藏 — 播放詳細頁右側的愛心點一下就收藏 💛</div>';
+    return;
+  }
+  const grid = document.createElement('div');
+  grid.className = 'tracks';
+  favs.forEach(t => {
+    const row = document.createElement('div');
+    row.className = 'track';
+    row.dataset.vid = t.videoId;
+    row.innerHTML = `
+      <img class="thumb" loading="lazy" src="${esc(t.thumb)}" alt="">
+      <div class="meta"><div class="t-title">${esc(t.title)}</div><div class="t-author">${esc(t.author)}</div></div>
+      <button class="fav-remove" title="移除收藏">✕</button>`;
+    row.addEventListener('click', () => playTrack(t, favs));
+    row.querySelector('.fav-remove').addEventListener('click', e => {
+      e.stopPropagation();
+      saveFavs(loadFavs().filter(x => x.videoId !== t.videoId));
+      showFavs();
+      updateFavUI();
+    });
+    grid.appendChild(row);
+  });
+  resultsEl.appendChild(grid);
+}
+
+// --- audio output devices (speaker/BT via setSinkId; Google Cast via Remote Playback) ---
+const outPanel = $('#out-panel');
+const outList = $('#out-list');
+const outNote = $('#out-note');
+const btnCast = $('#btn-cast');
+let sinkId = localStorage.getItem('ym-sink') || '';
+
+const sinkSupported = typeof audio.setSinkId === 'function';
+const castSupported = 'remote' in HTMLMediaElement.prototype;
+
+$('#btn-output').addEventListener('click', e => {
+  e.stopPropagation();
+  outPanel.classList.toggle('hidden');
+  if (!outPanel.classList.contains('hidden')) refreshOutputs();
+});
+// click anywhere else closes the panel
+document.addEventListener('click', e => {
+  if (outPanel.classList.contains('hidden')) return;
+  if (outPanel.contains(e.target) || e.target.closest('#btn-output')) return;
+  outPanel.classList.add('hidden');
+});
+
+async function refreshOutputs() {
+  outList.innerHTML = '';
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!sinkSupported) {
+    outNote.textContent = isIOS
+      ? 'iPhone（Safari）不支援網頁內切換/Chromecast — 想投音響/電視請開「控制中心 → AirPlay」，或改用 iPhone 的 Chrome App 開本頁（可真正投放 Chromecast）。'
+      : '此瀏覽器不支援網頁切換輸出裝置 — 藍芽/喇叭請用系統的控制中心切換。';
+    // relabel the cast row so it doesn't look broken
+    btnCast.querySelector('span').textContent = isIOS ? '此裝置不支援 Chromecast' : '投放需使用 Chrome 瀏覽器';
+    btnCast.disabled = true;
+    btnCast.style.opacity = '.45';
+    return;
+  }
+  outNote.textContent = '';
+  btnCast.disabled = false;
+  btnCast.style.opacity = '';
+  btnCast.querySelector('span').textContent = '投放到 Google Cast 裝置';
+  btnCast.style.display = castSupported ? '' : 'none';
+  if (!castSupported) outNote.textContent = '此瀏覽器不支援網頁內 Cast — 請用 Chrome 選單（⋯）裡的「投放」投到 Chromecast。';
+  // NOTE: do NOT getUserMedia({audio:true}) here — activating the mic flips Android into
+  // call-mode routing (earpiece). Plain <audio> stays on the bottom loudspeaker by default.
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput');
+  // only real, named devices (no blank placeholders; hide duplicates of the default sink)
+  const others = devs.filter(d =>
+    d.deviceId !== 'default' && d.deviceId !== 'communications' && d.label && d.label.trim() !== '');
+  const items = [{ deviceId: '', label: '本機喇叭' },
+    ...others.map(d => ({ deviceId: d.deviceId, label: d.label }))];
+  for (const d of items) {
+    const b = document.createElement('button');
+    b.className = 'op-item' + (d.deviceId === sinkId ? ' on' : '');
+    b.textContent = d.label || '未知裝置';
+    b.addEventListener('click', async () => {
+      try {
+        await audio.setSinkId(d.deviceId);
+        sinkId = d.deviceId;
+        localStorage.setItem('ym-sink', sinkId);
+        refreshOutputs();
+      } catch (e) { outNote.textContent = '切換失敗：' + e.message; }
+    });
+    outList.appendChild(b);
+  }
+}
+if (navigator.mediaDevices?.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => {
+    if (!outPanel.classList.contains('hidden')) refreshOutputs();
+  });
+}
+btnCast.addEventListener('click', async () => {
+  // 1) Remote Playback API — iOS Chrome polyfills this natively and pops its own device sheet
+  //    (works with or without a loaded track; do NOT gate on currentTrack)
+  if (audio.remote?.prompt) {
+    try { await audio.remote.prompt(); outNote.textContent = ''; return; }
+    catch (e) { outNote.textContent = '遠端播放啟動失敗：' + (e.name || '') + ' ' + e.message; return; }
+  }
+  // 2) Cast Web SDK fallback (desktop Chrome)
+  if (window.__castReady && window.cast?.framework) {
+    cast.framework.CastContext.getInstance().requestSession();
+    outNote.textContent = '';
+    return;
+  }
+  const ua = navigator.userAgent;
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) {
+    outNote.textContent = '此 iOS 瀏覽器沒有提供播放裝置 API — 請用 iPhone 版 Chrome 開本頁，或用控制中心 → AirPlay。';
+  } else if (!window.__castDone) {
+    outNote.textContent = '投放元件載入中 — 請再按一次。';
+  } else {
+    outNote.textContent = '投放元件載入失敗 — 請改用 Chrome 選單（⋯）裡的「投放」。';
+  }
+});
+
+// --- Google Cast: real audio casting via Cast Web SDK (Default Media Receiver) ---
+let casting = false;
+let castInited = false;
+function initCast() {
+  if (castInited || !window.cast?.framework) return;
+  castInited = true;
+  const ctx = cast.framework.CastContext.getInstance();
+  ctx.setOptions({
+    receiverApplicationId: 'CC1AD845', // Default Media Receiver (streams any audio URL)
+    autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED,
+    language: 'zh-TW',
+  });
+  ctx.addEventListener(cast.framework.CastContextEventType.SESSION_STATE_CHANGED, e => {
+    casting = e.sessionState === cast.framework.SessionState.SESSION_STARTED
+      || e.sessionState === cast.framework.SessionState.SESSION_RESUMED;
+    if (casting && currentTrack) castLoad(currentTrack);
+    if (e.sessionState === cast.framework.SessionState.SESSION_ENDED) {
+      if (currentTrack && !casting) audio.play().catch(() => {});
+    }
+  });
+}
+// wait for the cast framework to finish loading (index.html sets __castReady/__castDone)
+(function waitCast() {
+  if (window.__castReady && window.cast?.framework) { initCast(); return; }
+  if (window.__castDone) return; // SDK failed to load
+  setTimeout(waitCast, 300);
+})();
+async function castLoad(t) {
+  try {
+    const s = cast.framework.CastContext.getInstance().getCurrentSession();
+    if (!s) return;
+    audio.pause();
+    const url = new URL(`/api/stream?videoId=${encodeURIComponent(t.videoId)}`, location.href).href;
+    const media = new chrome.cast.media.MediaInfo(url, 'audio/mp4');
+    media.metadata = new chrome.cast.media.MusicTrackMediaMetadata();
+    media.metadata.title = t.title || '';
+    media.metadata.artist = t.author || '';
+    if (t.thumb) { try { media.metadata.images = [new chrome.cast.Image(t.thumb)]; } catch {} }
+    await s.loadMedia(new chrome.cast.media.LoadRequest(media));
+  } catch (e) { console.error('[cast]', e.message); }
+}
+if (sinkId && sinkSupported) audio.setSinkId(sinkId).catch(() => {});
 
 loadHome(true);

@@ -170,16 +170,14 @@ async function fetchLyrics(title, artist) {
     if (!effArtist || !effArtist.replace(/\s/g, '')) { effArtist = cleanTitle(mm[1]); effTitle = cleanTitle(mm[2]); }
     else if (normTxt(mm[1]).includes(normTxt(effArtist))) { effTitle = cleanTitle(mm[2]); }
   }
-  // wrong-song lyrics are worse than no lyrics: artist-less queries only when artist unknown
+  // wrong-song lyrics are worse than no lyrics: never use artist-less loose queries
   const attempts = effArtist
     ? [
       { track_name: effTitle, artist_name: effArtist },
       { q: `${effArtist} ${effTitle}`, exact: true },
-      { q: effTitle, loose: true },
     ]
     : [
       { track_name: effTitle },
-      { q: effTitle, loose: true },
     ];
   let raw = null;
   const ok = r => r && (r.syncedLyrics || r.plainLyrics);
@@ -309,9 +307,22 @@ const THEME_POOL = [
 ];
 const HOME_TTL = 30 * 60 * 1000;
 let homeCache = { at: 0, data: null };
+let hotCache = { at: 0, data: null };
 
-async function buildHome(fresh) {
-  if (!fresh && homeCache.data && Date.now() - homeCache.at < HOME_TTL) return homeCache.data;
+// 熱門推薦（排行榜導向）：固定熱門榜，不摻個人化
+const HOT_SECTIONS = [
+  ['🔥 華語熱門榜', ['華語 熱門歌曲 2026', '華語暢銷 金曲']],
+  ['🌍 西洋熱門榜', ['top hits 2026', 'pop hits playlist']],
+  ['🎤 K-POP 榜', ['KPOP hits', 'kpop 新歌']],
+  ['🇯🇵 日語熱門', ['日本 熱門 曲', 'jpop hits']],
+  ['🆕 最新發行', ['2026 新歌 華語', 'new music this week']],
+  ['📈 發燒影片', ['發燒影片 音樂', 'trending music videos']],
+];
+
+async function buildHome(fresh, mode) {
+  const hot = mode === 'hot';
+  const cache = hot ? hotCache : homeCache;
+  if (!fresh && cache.data && Date.now() - cache.at < HOME_TTL) return cache.data;
   const sections = [];
   const seen = new Set();
   const push = (title, items) => {
@@ -322,6 +333,15 @@ async function buildHome(fresh) {
     shuffleArr(tracks);
     if (tracks.length) sections.push({ title, items: tracks.slice(0, 20) });
   };
+  // 熱門模式：純排行榜，不摻個人化
+  if (hot) {
+    for (const [title, queries] of HOT_SECTIONS) {
+      const q = queries[Math.floor(Math.random() * queries.length)];
+      try { push(title, await searchTracks(q)); } catch {}
+    }
+    if (sections.length) { hotCache = { at: Date.now(), data: sections }; }
+    return sections;
+  }
   // local most-played first (personal “常聽歌曲”)
   const p = loadPlays();
   const top = Object.entries(p.tracks)
@@ -369,7 +389,7 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/api/home') {
     if (!yt) return json(res, 503, { error: 'innertube initializing, retry in a few seconds' });
     try {
-      return json(res, 200, { sections: await buildHome(u.searchParams.get('fresh') === '1') });
+      return json(res, 200, { sections: await buildHome(u.searchParams.get('fresh') === '1', u.searchParams.get('mode') === 'hot' ? 'hot' : 'home') });
     } catch (e) {
       return json(res, 502, { error: `home failed: ${e.message}` });
     }
@@ -417,7 +437,7 @@ const server = http.createServer(async (req, res) => {
 
   if (pathname === '/api/lyrics') {
     const title = u.searchParams.get('title')?.trim();
-    const artist = u.searchParams.get('artist')?.trim() || '';
+    const artist = (u.searchParams.get('artist')?.trim() || '').replace(/^undefined$/i, '');
     if (!title) return json(res, 400, { error: 'missing title' });
     try {
       return json(res, 200, await fetchLyrics(title, artist));

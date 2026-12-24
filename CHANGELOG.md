@@ -1,5 +1,20 @@
 # Changelog — YM Music (yt-music-clone)
 
+## v1.1.0 — 2026-12-25 🎧 輸出裝置 + 收藏 + 雙頁面推薦
+
+### Added
+- 🔊 輸出裝置選擇器（播放詳細頁右上角）：本機喇叭/藍芽裝置切換（setSinkId）、Google Cast／遠端播放裝置（iOS Chrome 原生選擇視窗、桌機 Cast SDK 備援）、點外部自動關閉、無藍芽不佔位
+- 💛 收藏歌曲：播放頁精緻愛心按鈕（彈跳動畫）、收藏歌單頁（localStorage、可移除、收藏連成佇列）
+- 🍔 手機版漢堡選單：側欄滑出式（首頁/熱門/收藏），平板桌面維持常駐側欄
+- 📈 首頁 vs 熱門推薦分頁：首頁＝個人化（常聽+節慶+隨機主題池）、熱門＝純排行榜（華語/西洋/K-POP/日語/新歌/發燒），各自獨立快取
+- 📺 Chromecast 整合：Remote Playback API 優先（iOS Chrome 原生選擇器）→ Cast Web SDK 備援（Default Media Receiver）→ 平台指引
+
+### Fixed
+- iPhone 主喇叭正確路由（移除會觸發通話模式的麥克風探測）
+- 歌詞錯配（甲乙丙丁抓到同名他版）：移除不驗歌手的寬鬆查詢
+- Cast 錯誤無聲吞掉：prompt 失敗原因直接顯示在面板
+- `artist=undefined` 歌詞請求
+
 ## v1.0.0 — 2026-12-24 🎄 首個正式版
 
 從零到能開車聽歌的一日衝刺版。
