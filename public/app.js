@@ -233,10 +233,20 @@ function startTrack(t) {
   const nxt = queue.length > 1 ? queue[(qIndex + 1) % queue.length] : null;
   if (nxt && nxt.videoId && nxt.videoId !== t.videoId) {
     fetch('/api/prefetch?videoId=' + encodeURIComponent(nxt.videoId)).catch(() => {});
+    preloadNext(nxt);
   }
   if (casting) castLoad(t); // user switched track while casting → push it to the TV/speaker
   fetch('/api/plays', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) }).catch(() => {});
   audio.play().catch(() => {});
+}
+
+// --- 隱藏音訊預載器：下一首先緩衝，A 播完切 B 秒開 ---
+let preAudio = null, preloadedId = null;
+function preloadNext(nxt) {
+  if (preloadedId === nxt.videoId) return;
+  if (!preAudio) { preAudio = new Audio(); preAudio.preload = 'auto'; preAudio.volume = 0; }
+  preAudio.src = `/api/stream?videoId=${encodeURIComponent(nxt.videoId)}`;
+  preloadedId = nxt.videoId;
 }
 
 function playTrack(t, list, isFallback) {

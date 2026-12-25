@@ -130,16 +130,10 @@ function getAudioPath(videoId) {
       else bad(new Error('yt-dlp produced no file'));
     });
   });
-  // fast path: innertube chunk download (single extraction, bytes flow in ~1s)
-  // fallback: yt-dlp (intermittent 403/416 → retry twice)
   const p = (async () => {
-    try {
-      const f = await downloadViaInnertube(videoId, file);
-      if (existsSync(f) && statSync(f).size > 0) return f;
-      throw new Error('innertube produced empty file');
-    } catch (e) { console.error('[dl-innertube]', videoId, e.message); }
-    for (let i = 0; i < 3; i++) {
-      try { return await onceYtdlp(); } catch (e) { if (i === 2) throw e; await new Promise(r => setTimeout(r, 800)); }
+    // innertube 分塊下載在 SABR 收緊後第二塊起必 403（已棄用）— 直接用 yt-dlp
+    for (let i = 0; i < 2; i++) {
+      try { return await onceYtdlp(); } catch (e) { console.error('[dl]', videoId, e.message); if (i === 1) throw e; await new Promise(r => setTimeout(r, 1000)); }
     }
   })().finally(() => dlInflight.delete(videoId));
   dlInflight.set(videoId, p);
