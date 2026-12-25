@@ -447,6 +447,23 @@ async function doBuildHome(hot) {
       .sort((a, b) => b[1].count - a[1].count).slice(0, 20)
       .map(([, v]) => v);
     if (top.length) push('🕐 常聽的歌曲', top);
+    // 🧠 個人化學習：從收聽紀錄算出最愛歌手（次數 × 近期衰減），推他沒聽過的該歌手作品
+    const playedIds = new Set(Object.keys(p.tracks));
+    const artistScore = {};
+    for (const t of Object.values(p.tracks)) {
+      if (!t.author) continue;
+      const days = (Date.now() - (t.last || Date.now())) / 86400000;
+      artistScore[t.author] = (artistScore[t.author] || 0) + (t.count || 1) / (1 + days / 7);
+    }
+    const topArtists = Object.entries(artistScore).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([a]) => a);
+    for (const artist of topArtists) {
+      jobs.push(async () => {
+        try {
+          const items = (await searchTracks(artist)).filter(t => !playedIds.has(t.videoId));
+          push('🎯 因為你常聽 ' + artist, items.slice(0, 15));
+        } catch {}
+      });
+    }
     // YT Music home feed guarded with a timeout
     jobs.push(async () => {
       try {
@@ -464,10 +481,10 @@ async function doBuildHome(hot) {
     });
     // seasonal rows (real date)
     for (const [title, queries] of seasonalPicks()) jobs.push(() => fetchSection(title, queries, push));
-    // draw 4–5 random themes from the pool → fresh mix every build
+    // 探索新鮮感：個人化區塊夠多時隨機主題少一點，留版面給「因為你常聽」
     const pool = THEME_POOL.slice();
     shuffleArr(pool);
-    for (const [title, queries] of pool.slice(0, 5)) jobs.push(() => fetchSection(title, queries, push));
+    for (const [title, queries] of pool.slice(0, topArtists.length >= 2 ? 3 : 5)) jobs.push(() => fetchSection(title, queries, push));
   }
   // PARALLEL with low concurrency (YouTube 403-throttles bursts tonight; gentle is faster)
   let idx = 0;

@@ -240,6 +240,7 @@ function playTrack(t, list, isFallback) {
     qIndex = 0;
   }
   startTrack(t);
+  openPlayer(); // 點歌直接進入播放詳細頁（比較直覺）
 }
 
 function playIndex(i) {

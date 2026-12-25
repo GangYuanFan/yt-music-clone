@@ -8,7 +8,7 @@ body {
   background: var(--bg); color: var(--text);
   font-family: system-ui, "Noto Sans TC", sans-serif;
   display: grid; height: 100vh;
-  grid-template: "topbar topbar" 56px "sidebar main" 1fr "player player" 72px / 220px 1fr;
+  grid-template: "topbar topbar" 56px "sidebar main" 1fr "player player" 88px / 220px 1fr;
 }
 .topbar { grid-area: topbar; display: flex; align-items: center; gap: 16px; padding: 0 16px; }
 .menu-btn {
@@ -30,7 +30,7 @@ body {
 .nav-item { color: var(--text-dim); padding: 10px 16px; border-radius: 8px; cursor: pointer; text-decoration: none; }
 .nav-item.active { background: var(--surface); color: var(--text); font-weight: 600; }
 .nav-item:hover { background: var(--surface2); }
-main { grid-area: main; padding: 20px 28px 104px; overflow-y: auto; }
+main { grid-area: main; padding: 20px 28px 116px; overflow-y: auto; }
 .hint { color: var(--text-dim); padding: 24px 0; }
 
 /* home recommendation rows */
@@ -62,11 +62,11 @@ main { grid-area: main; padding: 20px 28px 104px; overflow-y: auto; }
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
   background: var(--surface);
   border-top: 1px solid #333; display: flex; align-items: center;
-  padding: 8px 16px; color: var(--text-dim); gap: 14px;
+  padding: 12px 16px; color: var(--text-dim); gap: 14px;
 }
 .pbtn {
   background: var(--text); color: #000; border: none; border-radius: 50%;
-  width: 44px; height: 44px; cursor: pointer; flex: none;
+  width: 48px; height: 48px; cursor: pointer; flex: none;
   display: flex; align-items: center; justify-content: center;
   transition: transform .15s;
 }
@@ -266,8 +266,8 @@ main { grid-area: main; padding: 20px 28px 104px; overflow-y: auto; }
   .section { margin-bottom: 20px; }
   .track { gap: 10px; padding: 6px 8px; }
   .thumb { width: 42px; height: 42px; }
-  .playerbar { padding: 8px 10px; gap: 10px; }
-  .pbtn { width: 42px; height: 42px; }
+  .playerbar { padding: 12px 10px; gap: 10px; }
+  .pbtn { width: 46px; height: 46px; }
   .pbtn svg { width: 20px; height: 20px; }
   #np { flex: 1 1 auto; }
   #time { display: none; }
