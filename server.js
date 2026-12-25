@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Innertube, Platform } from 'youtubei.js';
 import { createReadStream, createWriteStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import { existsSync, mkdirSync, statSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -85,9 +86,10 @@ async function downloadViaInnertube(videoId, file) {
       }
       if (!r) throw (lastErr || new Error(`chunk ${pos} failed`));
       await new Promise((ok, bad) => {
-        r.body.on('error', bad);
-        r.body.pipe(ws, { end: false });
-        r.body.on('end', ok);
+        const rs = Readable.fromWeb(r.body);
+        rs.on('error', bad);
+        rs.pipe(ws, { end: false });
+        rs.on('end', ok);
       });
     }
   } catch (e) {

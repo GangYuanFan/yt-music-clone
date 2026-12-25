@@ -3,3 +3,7 @@ cache/
 data/
 *.log
 .DS_Store
+setup-task.ps1
+cred.tmp
+yt-out.log
+yt-err.log
