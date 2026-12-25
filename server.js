@@ -556,6 +556,14 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === '/api/prefetch') {
+    // 背景預載下一首：先把音檔抓進快取，切歌時秒播
+    const videoId = u.searchParams.get('videoId');
+    if (!videoId || !/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) return json(res, 400, { error: 'bad videoId' });
+    getAudioPath(videoId).catch(e => console.error('[prefetch]', videoId, e.message));
+    return json(res, 200, { ok: true, queued: true });
+  }
+
   if (pathname === '/api/health') {
     return json(res, 200, { ok: true, name: 'yt-music-clone', version: '0.1.0', innertube: !!yt, uptime: process.uptime() });
   }
@@ -676,7 +684,10 @@ const server = http.createServer(async (req, res) => {
       }
       // wait until the requested start offset exists on disk (yt-dlp extraction can take 30-60s with degraded JS runtime)
       const t0 = Date.now();
-      while (sizeNow() <= start && dlInflight.has(videoId) && Date.now() - t0 < 60000) await sleep(200);
+      // 0 起播不卡：等前 256KB 進來才回應主串流（Safari 的小探測 bytes=0-1 維持快速回應）
+const isProbe = m && m[2] !== undefined && (Number(m[2]) - start) < 1024;
+const need = isProbe ? start + 1 : start + 262144;
+while (sizeNow() < need && dlInflight.has(videoId) && Date.now() - t0 < 90000) await sleep(200);
       const size = sizeNow();
       if (size <= start) return json(res, 502, { error: 'download failed or too slow' });
       const pump = async (from, limit) => {

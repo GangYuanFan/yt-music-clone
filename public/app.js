@@ -219,6 +219,21 @@ function startTrack(t) {
   audio.src = `/api/stream?videoId=${encodeURIComponent(t.videoId)}`;
   loadLyrics(t);
   updateFavUI();
+  // Media Session metadata（鎖定畫面/控制中心顯示歌曲資訊）
+  if ('mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: t.title || '',
+        artist: t.author || '',
+        artwork: t.thumb ? [{ src: t.thumb, sizes: '256x256', type: 'image/jpeg' }] : []
+      });
+    } catch {}
+  }
+  // 背景預載下一首（伺服器先把音檔抓進快取 → 切歌秒播）
+  const nxt = queue.length > 1 ? queue[(qIndex + 1) % queue.length] : null;
+  if (nxt && nxt.videoId && nxt.videoId !== t.videoId) {
+    fetch('/api/prefetch?videoId=' + encodeURIComponent(nxt.videoId)).catch(() => {});
+  }
   if (casting) castLoad(t); // user switched track while casting → push it to the TV/speaker
   fetch('/api/plays', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) }).catch(() => {});
   audio.play().catch(() => {});
@@ -286,6 +301,17 @@ psPlay.addEventListener('click', () => {
 
 audio.addEventListener('play', () => setPlayingUI(true));
 audio.addEventListener('pause', () => setPlayingUI(false));
+
+// --- Media Session action handlers（鎖定畫面/控制中心按鍵，背景播放用） ---
+if ('mediaSession' in navigator) {
+  try {
+    navigator.mediaSession.setActionHandler('play', () => audio.play().catch(() => {}));
+    navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+    navigator.mediaSession.setActionHandler('previoustrack', () => prevTrack());
+    navigator.mediaSession.setActionHandler('nexttrack', () => nextTrack(true));
+    navigator.mediaSession.setActionHandler('seekto', d => { if (d && d.seekTime != null) audio.currentTime = d.seekTime; });
+  } catch {}
+}
 audio.addEventListener('ended', () => {
   if (repeat === 2) { audio.currentTime = 0; audio.play(); }
   else nextTrack(false);
