@@ -524,19 +524,40 @@ function closeDrawer() {
 }
 backdropEl.addEventListener('click', closeDrawer);
 
-// --- favorites (收藏歌曲) ---
-const FAV_KEY = 'ym-favs';
-const loadFavs = () => { try { return JSON.parse(localStorage.getItem(FAV_KEY)) || []; } catch { return []; } };
-const saveFavs = list => localStorage.setItem(FAV_KEY, JSON.stringify(list));
-const isFav = t => loadFavs().some(x => x.videoId === t.videoId);
-function toggleFav(t) {
-  const list = loadFavs();
-  const i = list.findIndex(x => x.videoId === t.videoId);
-  if (i >= 0) list.splice(i, 1); else list.unshift({ ...t, favAt: Date.now() });
-  saveFavs(list);
-  updateFavUI();
-  return i < 0;
+// --- favorites (收藏歌曲) — 存 server，跨裝置同步 ---
+let favsCache = null;
+async function fetchFavs() {
+  try { favsCache = (await fetch("/api/favs").then(r => r.json())).favs || []; } catch { favsCache = favsCache || []; }
+  return favsCache;
 }
+const isFav = t => (favsCache || []).some(x => x.videoId === t.videoId);
+async function toggleFav(t) {
+  const exists = isFav(t);
+  try {
+    const r = await fetch("/api/favs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: exists ? "remove" : "add", videoId: t.videoId, track: t }) });
+    const d = await r.json();
+    favsCache = d.favs || [];
+  } catch (e) { toast("收藏同步失敗：" + e.message); }
+  updateFavUI();
+}
+
+// 一次性遷移：瀏覽器裡的舊收藏搬到 server
+(async () => {
+  try {
+    const server = await fetchFavs();
+    let local = [];
+    try { local = JSON.parse(localStorage.getItem("ym-favs")) || []; } catch {}
+    if (local.length) {
+      const merged = server.slice();
+      for (const t of local) if (!merged.some(x => x.videoId === t.videoId)) merged.push(t);
+      await fetch("/api/favs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "set", favs: merged }) });
+      localStorage.removeItem("ym-favs");
+      favsCache = merged;
+      updateFavUI();
+    }
+  } catch {}
+})();
+
 function updateFavUI() {
   const on = currentTrack && isFav(currentTrack);
   const b = $('#btn-fav');
@@ -548,10 +569,10 @@ $('#btn-fav').addEventListener('click', () => {
   toggleFav(currentTrack);
 });
 
-function showFavs() {
+async function showFavs() {
   resultsEl.style.display = '';
   homeEl.style.display = 'none';
-  const favs = loadFavs();
+  const favs = await fetchFavs();
   resultsEl.innerHTML = `<h1 style="font-size:20px;margin-bottom:14px">💚 收藏歌單（${favs.length}）</h1>`;
   if (!favs.length) {
     resultsEl.innerHTML += '<div class="hint">還沒有收藏 — 播放詳細頁右側的愛心點一下就收藏 💛</div>';
@@ -568,9 +589,13 @@ function showFavs() {
       <div class="meta"><div class="t-title">${esc(t.title)}</div><div class="t-author">${esc(t.author)}</div></div>
       <button class="fav-remove" title="移除收藏">✕</button>`;
     row.addEventListener('click', () => playTrack(t, favs));
-    row.querySelector('.fav-remove').addEventListener('click', e => {
+    row.querySelector('.fav-remove').addEventListener('click', async e => {
       e.stopPropagation();
-      saveFavs(loadFavs().filter(x => x.videoId !== t.videoId));
+      try {
+        const r = await fetch("/api/favs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "remove", videoId: t.videoId }) });
+        const d = await r.json();
+        favsCache = d.favs || [];
+      } catch {}
       showFavs();
       updateFavUI();
     });

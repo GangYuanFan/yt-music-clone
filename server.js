@@ -549,6 +549,44 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === '/api/favs') {
+    const FAVS_FILE = path.join(__dirname, 'data', 'favs.json');
+    const favsLoad = () => { try { const d = JSON.parse(readFileSync(FAVS_FILE, 'utf8')); return Array.isArray(d) ? d : []; } catch { return []; } };
+    const favsSave = list => { try { mkdirSync(path.dirname(FAVS_FILE), { recursive: true }); writeFileSync(FAVS_FILE, JSON.stringify(list)); } catch (e) { console.error('[favs] save failed:', e.message); } };
+    if (req.method === 'GET') return json(res, 200, { favs: favsLoad() });
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', c => { body += c; if (body.length > 2e6) req.destroy(); });
+      req.on('end', () => {
+        try {
+          const t = JSON.parse(body);
+          const list = favsLoad();
+          if (t.op === 'add' && t.track && t.track.videoId) {
+            const i = list.findIndex(x => x.videoId === t.track.videoId);
+            if (i >= 0) list.splice(i, 1);
+            list.unshift({ videoId: t.track.videoId, title: t.track.title || '', author: t.track.author || '', thumb: t.track.thumb || '', favAt: Date.now() });
+            favsSave(list);
+            return json(res, 200, { ok: true, favs: list });
+          }
+          if (t.op === 'remove' && t.videoId) {
+            const i = list.findIndex(x => x.videoId === t.videoId);
+            if (i >= 0) list.splice(i, 1);
+            favsSave(list);
+            return json(res, 200, { ok: true, favs: list });
+          }
+          if (t.op === 'set' && Array.isArray(t.favs)) {
+            const merged = t.favs.filter(x => x && x.videoId);
+            favsSave(merged);
+            return json(res, 200, { ok: true, favs: merged });
+          }
+          return json(res, 400, { error: 'bad op' });
+        } catch (e) { return json(res, 400, { error: e.message }); }
+      });
+      return;
+    }
+    return json(res, 400, { error: 'method not allowed' });
+  }
+
   if (pathname === '/api/err' && req.method === 'POST') {
     let body = '';
     req.on('data', c => { body += c; if (body.length > 1e4) req.destroy(); });
