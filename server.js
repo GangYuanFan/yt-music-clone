@@ -119,7 +119,7 @@ function getAudioPath(videoId) {
   const onceYtdlp = () => new Promise((ok, bad) => {
     execFile(YTDLP, [
       '-f', 'bestaudio[ext=m4a]/bestaudio', '--no-playlist', '--no-update', '--no-part', '--quiet',
-      '--retries', '5', '--no-cache-dir',
+      '--retries', '5', '--no-cache-dir', '--force-ipv4', '--socket-timeout', '30',
       '-o', file, `https://www.youtube.com/watch?v=${videoId}`,
     ], { windowsHide: true, timeout: 120000 }, (err, _so, se) => {
       if (err) {
@@ -206,11 +206,13 @@ async function lyricsCandidates(title, artist, durSec) {
     if (!effArtist || !effArtist.replace(/\s/g, '')) { effArtist = cleanTitle(mm[1]); effTitle = cleanTitle(mm[2]); }
     else if (normTxt(mm[1]).includes(normTxt(effArtist))) { effTitle = cleanTitle(mm[2]); }
   }
-  if (!effArtist && durSec == null) { candsCache.set(key, { at: Date.now(), cands: [] }); return []; }
+  // 歌手條件先試；翻唱 artist 對不上時退回純歌名查詢（accept 只看歌名，翻唱也給歌詞）
   const attempts = effArtist
     ? [
       { track_name: effTitle, artist_name: effArtist },
       { q: `${effArtist} ${effTitle}`, exact: true },
+      { track_name: effTitle },
+      { q: effTitle },
     ]
     : [{ q: effTitle }];
   const titleMatch = c => {
@@ -220,8 +222,8 @@ async function lyricsCandidates(title, artist, durSec) {
     if (!(a.includes(b) || b.includes(a))) return false;
     return Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.7;
   };
-  const accept = (artistName, trackName, dur) => durationMatches(dur, durSec) &&
-    (artistMatches(artistName, effArtist) || (durSec != null && titleMatch(trackName)));
+  // 同歌名就給歌詞（不看歌手 — 翻唱也顯示）；歌手/長度只作排序偏好
+  const accept = (artistName, trackName, dur) => titleMatch(trackName);
   const accepted = [];
   const pushAcc = c => {
     if (!c || !(c.syncedLyrics || c.plainLyrics)) return;
@@ -247,6 +249,9 @@ async function lyricsCandidates(title, artist, durSec) {
     const ex = normTxt(x.trackName) === normTxt(effTitle) ? 0 : 1;
     const ey = normTxt(y.trackName) === normTxt(effTitle) ? 0 : 1;
     if (ex !== ey) return ex - ey;
+    const ax = artistMatches(x.artistName, effArtist) ? 0 : 1;
+    const ay = artistMatches(y.artistName, effArtist) ? 0 : 1;
+    if (ax !== ay) return ax - ay;
     const dx = durSec != null ? Math.abs(durToSec(x.duration) - durSec) : 9999;
     const dy = durSec != null ? Math.abs(durToSec(y.duration) - durSec) : 9999;
     if (dx !== dy) return dx - dy;
@@ -512,6 +517,8 @@ async function buildHome(fresh, mode) {
   return (hot ? hotCache : homeCache).data;
 }
 
+function toastlessLog(videoId, msg) { console.log('[stream]', videoId, msg); }
+
 const server = http.createServer(async (req, res) => {
   console.log(`[req] ${new Date().toISOString()} ${req.method} ${req.url} from ${req.socket.remoteAddress}`);
   const u = new URL(req.url, `http://${req.headers.host}`);
@@ -722,23 +729,36 @@ const need = isProbe ? start + 1 : start + 262144;
 while (sizeNow() < need && dlInflight.has(videoId) && Date.now() - t0 < 90000) await sleep(200);
       const size = sizeNow();
       if (size <= start) return json(res, 502, { error: 'download failed or too slow' });
+      let redownloading = false;
       const pump = async (from, limit) => {
         // stream from the growing cache file; wait for growth when we catch up with the downloader
         let pos = from;
         let aborted = false;
         res.on('close', () => { aborted = true; });
+        // 下載中途死亡的自癒：重新觸發下載（內容位元組相同），等檔案長回 pos 再續流
+        let rekick = 0;
         while (!aborted && pos <= limit) {
           const s = sizeNow();
           const chunkEnd = Math.min(limit, s - 1);
           if (chunkEnd < pos) {
-            if (!dlInflight.has(videoId)) break; // download finished; nothing more will grow
-            await sleep(200);
+            if (!dlInflight.has(videoId)) {
+              // 下載已結束但檔案不夠長 → 可能中途死掉被清掉：重新下載一次
+              if (rekick < 2 && !redownloading) {
+                rekick++;
+                redownloading = true;
+                toastlessLog(videoId, "stream stall → re-downloading (attempt " + rekick + ")");
+                getAudioPath(videoId).finally(() => { redownloading = false; }).catch(() => {});
+              } else {
+                break; // 重試次數用盡 → 結束
+              }
+            }
+            await sleep(300);
             continue;
           }
           await new Promise((ok, bad) => {
             const rs = createReadStream(file, { start: pos, end: chunkEnd });
-            rs.on('error', bad);
-            rs.on('end', ok);
+            rs.on("error", bad);
+            rs.on("end", ok);
             rs.pipe(res, { end: false });
           });
           pos = chunkEnd + 1;
